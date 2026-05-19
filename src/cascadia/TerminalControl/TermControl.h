@@ -187,6 +187,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         void ClearQuickFix();
 
         void FlushConnectionResize();
+        void SetResizeDragging(bool dragging);
         void Detach();
 
         TerminalConnection::ITerminalConnection Connection();

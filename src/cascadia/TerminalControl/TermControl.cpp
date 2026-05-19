@@ -2679,6 +2679,11 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         _core.FlushConnectionResize();
     }
 
+    void TermControl::SetResizeDragging(bool dragging)
+    {
+        _core.SetResizeDragging(dragging);
+    }
+
     void TermControl::Detach()
     {
         _revokers = {};

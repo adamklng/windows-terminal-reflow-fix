@@ -3129,6 +3129,7 @@ void Pane::_SetupSplitGrip()
             {
                 if (const auto& control = _firstChild->GetTerminalControl())
                 {
+                    control.SetResizeDragging(false);
                     control.FlushConnectionResize();
                 }
             }
@@ -3136,6 +3137,7 @@ void Pane::_SetupSplitGrip()
             {
                 if (const auto& control = _secondChild->GetTerminalControl())
                 {
+                    control.SetResizeDragging(false);
                     control.FlushConnectionResize();
                 }
             }
@@ -3243,6 +3245,21 @@ void Pane::_gripPointerPressed(const winrt::Windows::Foundation::IInspectable& /
     _isDraggingSplitter = true;
     _dragStartSplitPosition = _desiredSplitPosition;
 
+    if (_firstChild)
+    {
+        if (const auto& control = _firstChild->GetTerminalControl())
+        {
+            control.SetResizeDragging(true);
+        }
+    }
+    if (_secondChild)
+    {
+        if (const auto& control = _secondChild->GetTerminalControl())
+        {
+            control.SetResizeDragging(true);
+        }
+    }
+
     const auto point = e.GetCurrentPoint(_root).Position();
     _dragStartPointerPosition = _splitState == SplitState::Vertical ? point.X : point.Y;
 
@@ -3293,6 +3310,7 @@ void Pane::_gripPointerReleased(const winrt::Windows::Foundation::IInspectable& 
         {
             if (const auto& control = _firstChild->GetTerminalControl())
             {
+                control.SetResizeDragging(false);
                 control.FlushConnectionResize();
             }
         }
@@ -3300,6 +3318,7 @@ void Pane::_gripPointerReleased(const winrt::Windows::Foundation::IInspectable& 
         {
             if (const auto& control = _secondChild->GetTerminalControl())
             {
+                control.SetResizeDragging(false);
                 control.FlushConnectionResize();
             }
         }

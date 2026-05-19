@@ -1266,6 +1266,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
             return;
         }
 
+        if (!_isResizeDragging)
         {
             const auto shared = _shared.lock_shared();
             if (shared->debouncedConnectionResize)
@@ -2050,6 +2051,11 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         {
             shared->debouncedConnectionResize->flush();
         }
+    }
+
+    void ControlCore::SetResizeDragging(bool dragging)
+    {
+        _isResizeDragging = dragging;
     }
 
     bool ControlCore::IsVtMouseModeEnabled() const

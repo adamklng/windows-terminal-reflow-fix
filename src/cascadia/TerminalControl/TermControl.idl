@@ -167,6 +167,7 @@ namespace Microsoft.Terminal.Control
         void ClearQuickFix();
 
         void FlushConnectionResize();
+        void SetResizeDragging(Boolean dragging);
         void Detach();
     }
 }

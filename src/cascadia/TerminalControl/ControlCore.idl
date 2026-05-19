@@ -155,6 +155,7 @@ namespace Microsoft.Terminal.Control
         Boolean ForceCursorVisible;
         void ResumeRendering();
         void FlushConnectionResize();
+        void SetResizeDragging(Boolean dragging);
 
         SearchResults Search(SearchRequest request);
         void ClearSearch();
