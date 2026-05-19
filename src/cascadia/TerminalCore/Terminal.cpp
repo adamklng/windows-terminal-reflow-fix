@@ -417,8 +417,7 @@ try
         {
             if (viewportSize.width < oldDimensions.width && proposedTop > 0)
             {
-                const auto& row = newTextBuffer->GetRowByOffset(proposedTop - 1);
-                if (row.WasWrapForced())
+                while (proposedTop > 0 && newTextBuffer->GetRowByOffset(proposedTop - 1).WasWrapForced())
                 {
                     proposedTop--;
                 }

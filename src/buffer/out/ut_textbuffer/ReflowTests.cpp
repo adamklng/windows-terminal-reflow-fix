@@ -721,6 +721,94 @@ class ReflowTests
             _compareTextBufferAgainstTestBuffer(*textBuffer, testBuffer);
         }
     }
+
+    TEST_METHOD(TestReflowAttributeIntegrity)
+    {
+        WEX::TestExecution::DisableVerifyExceptions disableVerifyExceptions{};
+
+        const TextAttribute defaultAttr{ 0x7 };
+        const TextAttribute greenAttr{ 0x2 };
+        const TextAttribute redAttr{ 0x4 };
+
+        // Create a 6-wide buffer with colored text "ABCDEF" on row 0.
+        // Row 0: green "AB", red "CD", green "EF", default trailing.
+        // Row 1: cursor row with "$".
+        auto buffer = std::make_unique<TextBuffer>(til::size{ 6, 5 }, defaultAttr, 0, false, &renderer);
+        {
+            auto& row0 = buffer->GetMutableRowByOffset(0);
+            row0.ReplaceCharacters(0, 1, L"A");
+            row0.ReplaceCharacters(1, 1, L"B");
+            row0.ReplaceCharacters(2, 1, L"C");
+            row0.ReplaceCharacters(3, 1, L"D");
+            row0.ReplaceCharacters(4, 1, L"E");
+            row0.ReplaceCharacters(5, 1, L"F");
+            row0.ReplaceAttributes(0, 2, greenAttr);
+            row0.ReplaceAttributes(2, 4, redAttr);
+            row0.ReplaceAttributes(4, 6, greenAttr);
+
+            auto& row1 = buffer->GetMutableRowByOffset(1);
+            row1.ReplaceCharacters(0, 1, L"$");
+            buffer->GetCursor().SetPosition({ 1, 1 });
+        }
+
+        // Shrink to 3 columns: "ABCDEF" wraps to "ABC" (WrapForced) + "DEF".
+        auto shrunk = std::make_unique<TextBuffer>(til::size{ 3, 5 }, defaultAttr, 0, false, &renderer);
+        TextBuffer::Reflow(*buffer, *shrunk);
+
+        // Verify text after shrink.
+        {
+            const auto& r0 = shrunk->GetRowByOffset(0);
+            VERIFY_IS_TRUE(r0.WasWrapForced());
+            VERIFY_ARE_EQUAL(L'A', r0.GlyphAt(0).front());
+            VERIFY_ARE_EQUAL(L'B', r0.GlyphAt(1).front());
+            VERIFY_ARE_EQUAL(L'C', r0.GlyphAt(2).front());
+
+            const auto& r1 = shrunk->GetRowByOffset(1);
+            VERIFY_IS_FALSE(r1.WasWrapForced());
+            VERIFY_ARE_EQUAL(L'D', r1.GlyphAt(0).front());
+            VERIFY_ARE_EQUAL(L'E', r1.GlyphAt(1).front());
+            VERIFY_ARE_EQUAL(L'F', r1.GlyphAt(2).front());
+
+            // Verify attributes on shrunk rows.
+            VERIFY_ARE_EQUAL(greenAttr, r0.GetAttrByColumn(0));
+            VERIFY_ARE_EQUAL(greenAttr, r0.GetAttrByColumn(1));
+            VERIFY_ARE_EQUAL(redAttr, r0.GetAttrByColumn(2));
+
+            VERIFY_ARE_EQUAL(redAttr, r1.GetAttrByColumn(0));
+            VERIFY_ARE_EQUAL(greenAttr, r1.GetAttrByColumn(1));
+            VERIFY_ARE_EQUAL(greenAttr, r1.GetAttrByColumn(2));
+        }
+
+        // Expand back to 6 columns: should rejoin to "ABCDEF".
+        auto expanded = std::make_unique<TextBuffer>(til::size{ 6, 5 }, defaultAttr, 0, false, &renderer);
+        TextBuffer::Reflow(*shrunk, *expanded);
+
+        // Verify text after expand.
+        {
+            const auto& r0 = expanded->GetRowByOffset(0);
+            VERIFY_IS_FALSE(r0.WasWrapForced());
+            VERIFY_ARE_EQUAL(L'A', r0.GlyphAt(0).front());
+            VERIFY_ARE_EQUAL(L'B', r0.GlyphAt(1).front());
+            VERIFY_ARE_EQUAL(L'C', r0.GlyphAt(2).front());
+            VERIFY_ARE_EQUAL(L'D', r0.GlyphAt(3).front());
+            VERIFY_ARE_EQUAL(L'E', r0.GlyphAt(4).front());
+            VERIFY_ARE_EQUAL(L'F', r0.GlyphAt(5).front());
+
+            // Verify attributes are preserved correctly on text columns.
+            VERIFY_ARE_EQUAL(greenAttr, r0.GetAttrByColumn(0));
+            VERIFY_ARE_EQUAL(greenAttr, r0.GetAttrByColumn(1));
+            VERIFY_ARE_EQUAL(redAttr, r0.GetAttrByColumn(2));
+            VERIFY_ARE_EQUAL(redAttr, r0.GetAttrByColumn(3));
+            VERIFY_ARE_EQUAL(greenAttr, r0.GetAttrByColumn(4));
+            VERIFY_ARE_EQUAL(greenAttr, r0.GetAttrByColumn(5));
+        }
+
+        // Verify trailing attributes on rows below text are default (not bled from colored rows).
+        {
+            const auto& r2 = expanded->GetRowByOffset(2);
+            VERIFY_ARE_EQUAL(defaultAttr, r2.GetAttrByColumn(0));
+        }
+    }
 };
 
 DummyRenderer ReflowTests::renderer{};

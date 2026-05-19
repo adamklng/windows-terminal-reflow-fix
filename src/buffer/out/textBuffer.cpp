@@ -2869,11 +2869,14 @@ void TextBuffer::Reflow(TextBuffer& oldBuffer, TextBuffer& newBuffer, const View
                 ImageSlice::CopyRow(oldRow, newRow);
             }
 
-            const auto& oldAttr = oldRow.Attributes();
-            auto& newAttr = newRow.Attributes();
-            const auto attributes = oldAttr.slice(gsl::narrow_cast<uint16_t>(oldX), oldAttr.size());
-            newAttr.replace(gsl::narrow_cast<uint16_t>(newX), newAttr.size(), attributes);
-            newAttr.resize_trailing_extent(newWidthU16);
+            if (state.columnEnd > newX)
+            {
+                const auto& oldAttr = oldRow.Attributes();
+                auto& newAttr = newRow.Attributes();
+                const auto attributes = oldAttr.slice(gsl::narrow_cast<uint16_t>(oldX), gsl::narrow_cast<uint16_t>(state.sourceColumnEnd));
+                newAttr.replace(gsl::narrow_cast<uint16_t>(newX), gsl::narrow_cast<uint16_t>(state.columnEnd), attributes);
+                newAttr.resize_trailing_extent(newWidthU16);
+            }
 
             if (oldY == oldCursorPos.y && oldCursorPos.x >= oldX)
             {
