@@ -17,6 +17,7 @@ using namespace winrt::TerminalApp;
 
 static const int PaneBorderSize = 2;
 static const int CombinedPaneBorderSize = 2 * PaneBorderSize;
+static const double SplitGripWidth = 8.0;
 
 // WARNING: Don't do this! This won't work
 //   Duration duration{ std::chrono::milliseconds{ 200 } };
@@ -84,6 +85,8 @@ Pane::Pane(std::shared_ptr<Pane> first,
     // through to something else.
     _borderFirst.Tapped({ this, &Pane::_borderTappedHandler });
     _borderSecond.Tapped({ this, &Pane::_borderTappedHandler });
+
+    _SetupSplitGrip();
 }
 
 // Extract the terminal settings from the current (leaf) pane's control
@@ -652,6 +655,8 @@ bool Pane::SwapPanes(std::shared_ptr<Pane> first, std::shared_ptr<Pane> second)
             parent->_root.ColumnDefinitions().Clear();
             parent->_root.RowDefinitions().Clear();
             parent->_CreateRowColDefinitions();
+
+            parent->_SetupSplitGrip();
         };
 
         // If the firstParent and secondParent are the same, then we are just
@@ -1448,6 +1453,7 @@ void Pane::_CloseChild(const bool closeFirst)
         _borderSecond.Child(nullptr);
         _root.ColumnDefinitions().Clear();
         _root.RowDefinitions().Clear();
+        _isDraggingSplitter = false;
 
         // Reattach the TermControl to our grid.
         _root.Children().Append(_borderFirst);
@@ -1550,6 +1556,8 @@ void Pane::_CloseChild(const bool closeFirst)
         // Propagate the new borders down to the children.
         _borders = remainingBorders;
         _ApplySplitDefinitions();
+
+        _SetupSplitGrip();
 
         // If our child had focus and closed, just transfer to the first remaining
         // child
@@ -2223,6 +2231,8 @@ bool Pane::ToggleSplitOrientation()
         _CreateRowColDefinitions();
         _ApplySplitDefinitions();
 
+        _UpdateSplitGripPosition();
+
         return true;
     }
 
@@ -2329,6 +2339,8 @@ std::pair<std::shared_ptr<Pane>, std::shared_ptr<Pane>> Pane::_Split(SplitDirect
 
     _ApplySplitDefinitions();
 
+    _SetupSplitGrip();
+
     // Register event handlers on our children to handle their Close events
     _SetupChildCloseHandlers();
 
@@ -2372,6 +2384,7 @@ void Pane::Maximize(std::shared_ptr<Pane> zoomedPane)
             _root.Children().Clear();
             _borderFirst.Child(nullptr);
             _borderSecond.Child(nullptr);
+            _isDraggingSplitter = false;
         }
 
         // Always recurse into both children. If the (un)zoomed pane was one of
@@ -2409,6 +2422,8 @@ void Pane::Restore(std::shared_ptr<Pane> zoomedPane)
 
             _root.Children().Append(_borderFirst);
             _root.Children().Append(_borderSecond);
+
+            _SetupSplitGrip();
         }
 
         // Always recurse into both children. If the (un)zoomed pane was one of
@@ -3075,5 +3090,219 @@ winrt::Windows::UI::Xaml::Media::SolidColorBrush Pane::_ComputeBorderColor()
 void Pane::_borderTappedHandler(const winrt::Windows::Foundation::IInspectable& /*sender*/, const winrt::Windows::UI::Xaml::Input::TappedRoutedEventArgs& e)
 {
     _FocusFirstChild();
+    e.Handled(true);
+}
+
+void Pane::_SetupSplitGrip()
+{
+    _CleanupSplitGrip();
+
+    if (_splitState == SplitState::None)
+    {
+        return;
+    }
+
+    // Create a fresh grip to avoid accumulating event handlers.
+    _splitGrip = Controls::Border();
+
+    // Use a near-transparent background so the grip is hit-testable but invisible.
+    winrt::Windows::UI::Color nearTransparent{};
+    nearTransparent.A = 1;
+    nearTransparent.R = 0;
+    nearTransparent.G = 0;
+    nearTransparent.B = 0;
+    auto gripBrush = Media::SolidColorBrush(nearTransparent);
+    _splitGrip.Background(gripBrush);
+
+    _splitGrip.PointerEntered({ this, &Pane::_gripPointerEntered });
+    _splitGrip.PointerExited({ this, &Pane::_gripPointerExited });
+    _splitGrip.PointerPressed({ this, &Pane::_gripPointerPressed });
+    _splitGrip.PointerMoved({ this, &Pane::_gripPointerMoved });
+    _splitGrip.PointerReleased({ this, &Pane::_gripPointerReleased });
+    _splitGrip.PointerCaptureLost([this](const auto& /*sender*/, const auto& e) {
+        if (_isDraggingSplitter)
+        {
+            _isDraggingSplitter = false;
+            Window::Current().CoreWindow().PointerCursor(CoreCursor(CoreCursorType::Arrow, 0));
+
+            if (_firstChild)
+            {
+                if (const auto& control = _firstChild->GetTerminalControl())
+                {
+                    control.FlushConnectionResize();
+                }
+            }
+            if (_secondChild)
+            {
+                if (const auto& control = _secondChild->GetTerminalControl())
+                {
+                    control.FlushConnectionResize();
+                }
+            }
+        }
+        e.Handled(true);
+    });
+
+    // The grip must be added after the borders so it has higher z-order.
+    _root.Children().Append(_splitGrip);
+
+    _UpdateSplitGripPosition();
+
+    _rootSizeChangedToken = _root.SizeChanged([this](const auto&, const auto&) {
+        _UpdateSplitGripPosition();
+    });
+}
+
+void Pane::_CleanupSplitGrip()
+{
+    uint32_t idx;
+    if (_splitGrip && _root.Children().IndexOf(_splitGrip, idx))
+    {
+        _root.Children().RemoveAt(idx);
+    }
+    if (_rootSizeChangedToken.value != 0)
+    {
+        _root.SizeChanged(_rootSizeChangedToken);
+        _rootSizeChangedToken = {};
+    }
+    _isDraggingSplitter = false;
+}
+
+void Pane::_UpdateSplitGripPosition()
+{
+    if (_splitState == SplitState::None)
+    {
+        return;
+    }
+
+    if (_splitState == SplitState::Vertical)
+    {
+        const auto splitPixel = _root.ActualWidth() * _desiredSplitPosition;
+        _splitGrip.Width(SplitGripWidth);
+        _splitGrip.HorizontalAlignment(HorizontalAlignment::Left);
+        _splitGrip.VerticalAlignment(VerticalAlignment::Stretch);
+        _splitGrip.Margin(ThicknessHelper::FromLengths(splitPixel - SplitGripWidth / 2, 0, 0, 0));
+        Controls::Grid::SetColumn(_splitGrip, 0);
+        Controls::Grid::SetColumnSpan(_splitGrip, 2);
+        Controls::Grid::SetRow(_splitGrip, 0);
+        Controls::Grid::SetRowSpan(_splitGrip, 1);
+    }
+    else
+    {
+        const auto splitPixel = _root.ActualHeight() * _desiredSplitPosition;
+        _splitGrip.Height(SplitGripWidth);
+        _splitGrip.HorizontalAlignment(HorizontalAlignment::Stretch);
+        _splitGrip.VerticalAlignment(VerticalAlignment::Top);
+        _splitGrip.Margin(ThicknessHelper::FromLengths(0, splitPixel - SplitGripWidth / 2, 0, 0));
+        Controls::Grid::SetRow(_splitGrip, 0);
+        Controls::Grid::SetRowSpan(_splitGrip, 2);
+        Controls::Grid::SetColumn(_splitGrip, 0);
+        Controls::Grid::SetColumnSpan(_splitGrip, 1);
+    }
+}
+
+void Pane::_gripPointerEntered(const winrt::Windows::Foundation::IInspectable& /*sender*/,
+                                const winrt::Windows::UI::Xaml::Input::PointerRoutedEventArgs& e)
+{
+    if (_zoomed)
+    {
+        return;
+    }
+
+    const auto cursorType = _splitState == SplitState::Vertical
+                                ? CoreCursorType::SizeWestEast
+                                : CoreCursorType::SizeNorthSouth;
+    Window::Current().CoreWindow().PointerCursor(CoreCursor(cursorType, 0));
+    e.Handled(true);
+}
+
+void Pane::_gripPointerExited(const winrt::Windows::Foundation::IInspectable& /*sender*/,
+                               const winrt::Windows::UI::Xaml::Input::PointerRoutedEventArgs& e)
+{
+    if (!_isDraggingSplitter)
+    {
+        Window::Current().CoreWindow().PointerCursor(CoreCursor(CoreCursorType::Arrow, 0));
+    }
+    e.Handled(true);
+}
+
+void Pane::_gripPointerPressed(const winrt::Windows::Foundation::IInspectable& /*sender*/,
+                                const winrt::Windows::UI::Xaml::Input::PointerRoutedEventArgs& e)
+{
+    if (_zoomed || _splitState == SplitState::None)
+    {
+        return;
+    }
+
+    const auto pointer = e.Pointer();
+    if (!e.GetCurrentPoint(_root).Properties().IsLeftButtonPressed())
+    {
+        return;
+    }
+
+    _isDraggingSplitter = true;
+    _dragStartSplitPosition = _desiredSplitPosition;
+
+    const auto point = e.GetCurrentPoint(_root).Position();
+    _dragStartPointerPosition = _splitState == SplitState::Vertical ? point.X : point.Y;
+
+    _splitGrip.CapturePointer(pointer);
+    e.Handled(true);
+}
+
+void Pane::_gripPointerMoved(const winrt::Windows::Foundation::IInspectable& /*sender*/,
+                              const winrt::Windows::UI::Xaml::Input::PointerRoutedEventArgs& e)
+{
+    if (!_isDraggingSplitter)
+    {
+        return;
+    }
+
+    const auto changeWidth = _splitState == SplitState::Vertical;
+    const auto point = e.GetCurrentPoint(_root).Position();
+    const auto currentPos = changeWidth ? point.X : point.Y;
+    const auto totalSize = changeWidth
+                               ? gsl::narrow_cast<float>(_root.ActualWidth())
+                               : gsl::narrow_cast<float>(_root.ActualHeight());
+
+    if (totalSize <= 0)
+    {
+        return;
+    }
+
+    const auto delta = currentPos - _dragStartPointerPosition;
+    const auto newSplitPosition = _dragStartSplitPosition + (delta / totalSize);
+
+    _desiredSplitPosition = _ClampSplitPosition(changeWidth, newSplitPosition, totalSize);
+    _CreateRowColDefinitions();
+    _UpdateSplitGripPosition();
+
+    e.Handled(true);
+}
+
+void Pane::_gripPointerReleased(const winrt::Windows::Foundation::IInspectable& /*sender*/,
+                                 const winrt::Windows::UI::Xaml::Input::PointerRoutedEventArgs& e)
+{
+    if (_isDraggingSplitter)
+    {
+        _isDraggingSplitter = false;
+        _splitGrip.ReleasePointerCapture(e.Pointer());
+        Window::Current().CoreWindow().PointerCursor(CoreCursor(CoreCursorType::Arrow, 0));
+
+        if (_firstChild)
+        {
+            if (const auto& control = _firstChild->GetTerminalControl())
+            {
+                control.FlushConnectionResize();
+            }
+        }
+        if (_secondChild)
+        {
+            if (const auto& control = _secondChild->GetTerminalControl())
+            {
+                control.FlushConnectionResize();
+            }
+        }
+    }
     e.Handled(true);
 }
