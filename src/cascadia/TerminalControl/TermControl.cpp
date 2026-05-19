@@ -2674,6 +2674,11 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         }
     }
 
+    void TermControl::FlushConnectionResize()
+    {
+        _core.FlushConnectionResize();
+    }
+
     void TermControl::Detach()
     {
         _revokers = {};

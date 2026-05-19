@@ -234,6 +234,37 @@ namespace winrt::Microsoft::Terminal::Control::implementation
                 _focusChanged(focused);
             });
 
+        shared->debouncedConnectionResize = std::make_unique<til::throttled_func<>>(
+            til::throttled_func_options{
+                .delay = std::chrono::milliseconds{ 1000 },
+                .debounce = true,
+                .trailing = true,
+            },
+            [weakThis = get_weak(), dispatcher = _dispatcher]() {
+                dispatcher.TryEnqueue(DispatcherQueuePriority::Normal, [weakThis]() {
+                    const auto self = weakThis.get();
+                    if (!self || self->_IsClosing())
+                    {
+                        return;
+                    }
+
+                    const auto lock = self->_terminal->LockForWriting();
+
+                    auto cx = gsl::narrow_cast<til::CoordType>(lrint(self->_panelWidth * self->_compositionScale));
+                    auto cy = gsl::narrow_cast<til::CoordType>(lrint(self->_panelHeight * self->_compositionScale));
+                    cx = std::max(cx, self->_actualFont.GetSize().width);
+                    cy = std::max(cy, self->_actualFont.GetSize().height);
+
+                    const auto viewInPixels = Viewport::FromDimensions({ 0, 0 }, { cx, cy });
+                    const auto vp = self->_renderEngine->GetViewportInCharacters(viewInPixels);
+
+                    if (self->_connection)
+                    {
+                        self->_connection.Resize(vp.Height(), vp.Width());
+                    }
+                });
+            });
+
         // Scrollbar updates are also expensive (XAML), so we'll throttle them as well.
         shared->updateScrollBar = std::make_shared<ThrottledFunc<Control::ScrollPositionChangedArgs>>(
             _dispatcher,
@@ -284,6 +315,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         // we're re-attached to a new control (on a possibly new UI thread).
         const auto shared = _shared.lock();
         shared->outputIdle.reset();
+        shared->debouncedConnectionResize.reset();
         shared->updateScrollBar.reset();
     }
 
@@ -1234,9 +1266,12 @@ namespace winrt::Microsoft::Terminal::Control::implementation
             return;
         }
 
-        if (_connection)
         {
-            _connection.Resize(vp.Height(), vp.Width());
+            const auto shared = _shared.lock_shared();
+            if (shared->debouncedConnectionResize)
+            {
+                (*shared->debouncedConnectionResize)();
+            }
         }
 
         // TermControl will call Search() once the OutputIdle even fires after 100ms.
@@ -2006,6 +2041,15 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         const auto lock = _terminal->LockForWriting();
         _renderFailures = 0;
         _renderer->EnablePainting();
+    }
+
+    void ControlCore::FlushConnectionResize()
+    {
+        const auto shared = _shared.lock_shared();
+        if (shared->debouncedConnectionResize)
+        {
+            shared->debouncedConnectionResize->flush();
+        }
     }
 
     bool ControlCore::IsVtMouseModeEnabled() const

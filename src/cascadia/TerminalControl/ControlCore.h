@@ -141,6 +141,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         void ToggleShaderEffects();
         void AdjustOpacity(const float adjustment);
         void ResumeRendering();
+        void FlushConnectionResize();
 
         void SetHoveredCell(Core::Point terminalPosition);
         void ClearHoveredCell();
@@ -306,6 +307,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         {
             std::unique_ptr<til::throttled_func<>> outputIdle;
             std::unique_ptr<til::throttled_func<bool>> focusChanged;
+            std::unique_ptr<til::throttled_func<>> debouncedConnectionResize;
             std::shared_ptr<ThrottledFunc<Control::ScrollPositionChangedArgs>> updateScrollBar;
         };
 

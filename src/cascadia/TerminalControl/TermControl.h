@@ -186,6 +186,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         void RefreshQuickFixMenu();
         void ClearQuickFix();
 
+        void FlushConnectionResize();
         void Detach();
 
         TerminalConnection::ITerminalConnection Connection();

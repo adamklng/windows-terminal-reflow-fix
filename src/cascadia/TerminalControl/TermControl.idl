@@ -166,6 +166,7 @@ namespace Microsoft.Terminal.Control
         void RefreshQuickFixMenu();
         void ClearQuickFix();
 
+        void FlushConnectionResize();
         void Detach();
     }
 }

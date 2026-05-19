@@ -154,6 +154,7 @@ namespace Microsoft.Terminal.Control
         Microsoft.Terminal.Core.Point CursorPosition { get; };
         Boolean ForceCursorVisible;
         void ResumeRendering();
+        void FlushConnectionResize();
 
         SearchResults Search(SearchRequest request);
         void ClearSearch();
