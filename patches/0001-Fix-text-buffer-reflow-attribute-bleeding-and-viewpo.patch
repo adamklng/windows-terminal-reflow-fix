@@ -1,0 +1,167 @@
+From ee943be8aa053f35a51fe7c3563dd9cbe37e5890 Mon Sep 17 00:00:00 2001
+From: Adam M King <aking.wrk@gmail.com>
+Date: Tue, 19 May 2026 06:03:58 -0400
+Subject: [PATCH 1/3] Fix text buffer reflow attribute bleeding and viewport
+ anchor
+
+Two bugs in the reflow logic cause text duplication and garbling when
+resizing a terminal pane narrow then expanding back:
+
+1. TextBuffer::Reflow() copies attributes beyond the text boundary set
+   by CopyTextFrom. oldAttr.slice(oldX, oldAttr.size()) reads the entire
+   remaining row, but only state.sourceColumnEnd columns of text were
+   copied. Bounds the attribute slice/replace to match the actual text
+   boundaries, with a guard for empty rows.
+
+2. Terminal::UserResize() uses a single 'if' to back up proposedTop past
+   a WrapForced row, but consecutive wrapped rows need a 'while' loop to
+   anchor the viewport correctly.
+
+Includes a test (TestReflowAttributeIntegrity) that verifies attributes
+stay bounded to their text regions after reflow.
+---
+ src/buffer/out/textBuffer.cpp                | 13 +--
+ src/buffer/out/ut_textbuffer/ReflowTests.cpp | 88 ++++++++++++++++++++
+ src/cascadia/TerminalCore/Terminal.cpp       |  3 +-
+ 3 files changed, 97 insertions(+), 7 deletions(-)
+
+diff --git a/src/buffer/out/textBuffer.cpp b/src/buffer/out/textBuffer.cpp
+index 482892e41..3cb1f9121 100644
+--- a/src/buffer/out/textBuffer.cpp
++++ b/src/buffer/out/textBuffer.cpp
+@@ -2869,11 +2869,14 @@ void TextBuffer::Reflow(TextBuffer& oldBuffer, TextBuffer& newBuffer, const View
+                 ImageSlice::CopyRow(oldRow, newRow);
+             }
+ 
+-            const auto& oldAttr = oldRow.Attributes();
+-            auto& newAttr = newRow.Attributes();
+-            const auto attributes = oldAttr.slice(gsl::narrow_cast<uint16_t>(oldX), oldAttr.size());
+-            newAttr.replace(gsl::narrow_cast<uint16_t>(newX), newAttr.size(), attributes);
+-            newAttr.resize_trailing_extent(newWidthU16);
++            if (state.columnEnd > newX)
++            {
++                const auto& oldAttr = oldRow.Attributes();
++                auto& newAttr = newRow.Attributes();
++                const auto attributes = oldAttr.slice(gsl::narrow_cast<uint16_t>(oldX), gsl::narrow_cast<uint16_t>(state.sourceColumnEnd));
++                newAttr.replace(gsl::narrow_cast<uint16_t>(newX), gsl::narrow_cast<uint16_t>(state.columnEnd), attributes);
++                newAttr.resize_trailing_extent(newWidthU16);
++            }
+ 
+             if (oldY == oldCursorPos.y && oldCursorPos.x >= oldX)
+             {
+diff --git a/src/buffer/out/ut_textbuffer/ReflowTests.cpp b/src/buffer/out/ut_textbuffer/ReflowTests.cpp
+index 3dc8fd845..667d49d68 100644
+--- a/src/buffer/out/ut_textbuffer/ReflowTests.cpp
++++ b/src/buffer/out/ut_textbuffer/ReflowTests.cpp
+@@ -721,6 +721,94 @@ class ReflowTests
+             _compareTextBufferAgainstTestBuffer(*textBuffer, testBuffer);
+         }
+     }
++
++    TEST_METHOD(TestReflowAttributeIntegrity)
++    {
++        WEX::TestExecution::DisableVerifyExceptions disableVerifyExceptions{};
++
++        const TextAttribute defaultAttr{ 0x7 };
++        const TextAttribute greenAttr{ 0x2 };
++        const TextAttribute redAttr{ 0x4 };
++
++        // Create a 6-wide buffer with colored text "ABCDEF" on row 0.
++        // Row 0: green "AB", red "CD", green "EF", default trailing.
++        // Row 1: cursor row with "$".
++        auto buffer = std::make_unique<TextBuffer>(til::size{ 6, 5 }, defaultAttr, 0, false, &renderer);
++        {
++            auto& row0 = buffer->GetMutableRowByOffset(0);
++            row0.ReplaceCharacters(0, 1, L"A");
++            row0.ReplaceCharacters(1, 1, L"B");
++            row0.ReplaceCharacters(2, 1, L"C");
++            row0.ReplaceCharacters(3, 1, L"D");
++            row0.ReplaceCharacters(4, 1, L"E");
++            row0.ReplaceCharacters(5, 1, L"F");
++            row0.ReplaceAttributes(0, 2, greenAttr);
++            row0.ReplaceAttributes(2, 4, redAttr);
++            row0.ReplaceAttributes(4, 6, greenAttr);
++
++            auto& row1 = buffer->GetMutableRowByOffset(1);
++            row1.ReplaceCharacters(0, 1, L"$");
++            buffer->GetCursor().SetPosition({ 1, 1 });
++        }
++
++        // Shrink to 3 columns: "ABCDEF" wraps to "ABC" (WrapForced) + "DEF".
++        auto shrunk = std::make_unique<TextBuffer>(til::size{ 3, 5 }, defaultAttr, 0, false, &renderer);
++        TextBuffer::Reflow(*buffer, *shrunk);
++
++        // Verify text after shrink.
++        {
++            const auto& r0 = shrunk->GetRowByOffset(0);
++            VERIFY_IS_TRUE(r0.WasWrapForced());
++            VERIFY_ARE_EQUAL(L'A', r0.GlyphAt(0).front());
++            VERIFY_ARE_EQUAL(L'B', r0.GlyphAt(1).front());
++            VERIFY_ARE_EQUAL(L'C', r0.GlyphAt(2).front());
++
++            const auto& r1 = shrunk->GetRowByOffset(1);
++            VERIFY_IS_FALSE(r1.WasWrapForced());
++            VERIFY_ARE_EQUAL(L'D', r1.GlyphAt(0).front());
++            VERIFY_ARE_EQUAL(L'E', r1.GlyphAt(1).front());
++            VERIFY_ARE_EQUAL(L'F', r1.GlyphAt(2).front());
++
++            // Verify attributes on shrunk rows.
++            VERIFY_ARE_EQUAL(greenAttr, r0.GetAttrByColumn(0));
++            VERIFY_ARE_EQUAL(greenAttr, r0.GetAttrByColumn(1));
++            VERIFY_ARE_EQUAL(redAttr, r0.GetAttrByColumn(2));
++
++            VERIFY_ARE_EQUAL(redAttr, r1.GetAttrByColumn(0));
++            VERIFY_ARE_EQUAL(greenAttr, r1.GetAttrByColumn(1));
++            VERIFY_ARE_EQUAL(greenAttr, r1.GetAttrByColumn(2));
++        }
++
++        // Expand back to 6 columns: should rejoin to "ABCDEF".
++        auto expanded = std::make_unique<TextBuffer>(til::size{ 6, 5 }, defaultAttr, 0, false, &renderer);
++        TextBuffer::Reflow(*shrunk, *expanded);
++
++        // Verify text after expand.
++        {
++            const auto& r0 = expanded->GetRowByOffset(0);
++            VERIFY_IS_FALSE(r0.WasWrapForced());
++            VERIFY_ARE_EQUAL(L'A', r0.GlyphAt(0).front());
++            VERIFY_ARE_EQUAL(L'B', r0.GlyphAt(1).front());
++            VERIFY_ARE_EQUAL(L'C', r0.GlyphAt(2).front());
++            VERIFY_ARE_EQUAL(L'D', r0.GlyphAt(3).front());
++            VERIFY_ARE_EQUAL(L'E', r0.GlyphAt(4).front());
++            VERIFY_ARE_EQUAL(L'F', r0.GlyphAt(5).front());
++
++            // Verify attributes are preserved correctly on text columns.
++            VERIFY_ARE_EQUAL(greenAttr, r0.GetAttrByColumn(0));
++            VERIFY_ARE_EQUAL(greenAttr, r0.GetAttrByColumn(1));
++            VERIFY_ARE_EQUAL(redAttr, r0.GetAttrByColumn(2));
++            VERIFY_ARE_EQUAL(redAttr, r0.GetAttrByColumn(3));
++            VERIFY_ARE_EQUAL(greenAttr, r0.GetAttrByColumn(4));
++            VERIFY_ARE_EQUAL(greenAttr, r0.GetAttrByColumn(5));
++        }
++
++        // Verify trailing attributes on rows below text are default (not bled from colored rows).
++        {
++            const auto& r2 = expanded->GetRowByOffset(2);
++            VERIFY_ARE_EQUAL(defaultAttr, r2.GetAttrByColumn(0));
++        }
++    }
+ };
+ 
+ DummyRenderer ReflowTests::renderer{};
+diff --git a/src/cascadia/TerminalCore/Terminal.cpp b/src/cascadia/TerminalCore/Terminal.cpp
+index 203f15853..e17430dec 100644
+--- a/src/cascadia/TerminalCore/Terminal.cpp
++++ b/src/cascadia/TerminalCore/Terminal.cpp
+@@ -417,8 +417,7 @@ try
+         {
+             if (viewportSize.width < oldDimensions.width && proposedTop > 0)
+             {
+-                const auto& row = newTextBuffer->GetRowByOffset(proposedTop - 1);
+-                if (row.WasWrapForced())
++                while (proposedTop > 0 && newTextBuffer->GetRowByOffset(proposedTop - 1).WasWrapForced())
+                 {
+                     proposedTop--;
+                 }
+-- 
+2.53.0
+

@@ -1,0 +1,183 @@
+From 1e3f00d66cad604a2d495c434242457419c25d43 Mon Sep 17 00:00:00 2001
+From: Adam M King <aking.wrk@gmail.com>
+Date: Tue, 19 May 2026 06:04:22 -0400
+Subject: [PATCH 3/3] Debounce connection resize to prevent SIGWINCH storm
+ during resize
+
+During rapid resize (drag or keyboard), each size change triggers
+_connection.Resize which sends SIGWINCH to bash, causing overlapping
+redraws that corrupt the buffer.
+
+Replaces the immediate _connection.Resize in _refreshSizeUnderLock
+with a 1-second debounced call. UserResize remains immediate so the
+terminal buffer always matches the visual. The debounced callback
+dispatches to the UI thread since _connection.Resize requires it.
+
+Exposes FlushConnectionResize() through the WinRT IDL chain
+(ControlCore -> TermControl) so Pane can force an immediate resize
+on mouse release, giving bash one clean redraw at the final size.
+---
+ src/cascadia/TerminalControl/ControlCore.cpp | 48 +++++++++++++++++++-
+ src/cascadia/TerminalControl/ControlCore.h   |  2 +
+ src/cascadia/TerminalControl/ControlCore.idl |  1 +
+ src/cascadia/TerminalControl/TermControl.cpp |  5 ++
+ src/cascadia/TerminalControl/TermControl.h   |  1 +
+ src/cascadia/TerminalControl/TermControl.idl |  1 +
+ 6 files changed, 56 insertions(+), 2 deletions(-)
+
+diff --git a/src/cascadia/TerminalControl/ControlCore.cpp b/src/cascadia/TerminalControl/ControlCore.cpp
+index 3eaa4dc34..9a78f8f61 100644
+--- a/src/cascadia/TerminalControl/ControlCore.cpp
++++ b/src/cascadia/TerminalControl/ControlCore.cpp
+@@ -234,6 +234,37 @@ namespace winrt::Microsoft::Terminal::Control::implementation
+                 _focusChanged(focused);
+             });
+ 
++        shared->debouncedConnectionResize = std::make_unique<til::throttled_func<>>(
++            til::throttled_func_options{
++                .delay = std::chrono::milliseconds{ 1000 },
++                .debounce = true,
++                .trailing = true,
++            },
++            [weakThis = get_weak(), dispatcher = _dispatcher]() {
++                dispatcher.TryEnqueue(DispatcherQueuePriority::Normal, [weakThis]() {
++                    const auto self = weakThis.get();
++                    if (!self || self->_IsClosing())
++                    {
++                        return;
++                    }
++
++                    const auto lock = self->_terminal->LockForWriting();
++
++                    auto cx = gsl::narrow_cast<til::CoordType>(lrint(self->_panelWidth * self->_compositionScale));
++                    auto cy = gsl::narrow_cast<til::CoordType>(lrint(self->_panelHeight * self->_compositionScale));
++                    cx = std::max(cx, self->_actualFont.GetSize().width);
++                    cy = std::max(cy, self->_actualFont.GetSize().height);
++
++                    const auto viewInPixels = Viewport::FromDimensions({ 0, 0 }, { cx, cy });
++                    const auto vp = self->_renderEngine->GetViewportInCharacters(viewInPixels);
++
++                    if (self->_connection)
++                    {
++                        self->_connection.Resize(vp.Height(), vp.Width());
++                    }
++                });
++            });
++
+         // Scrollbar updates are also expensive (XAML), so we'll throttle them as well.
+         shared->updateScrollBar = std::make_shared<ThrottledFunc<Control::ScrollPositionChangedArgs>>(
+             _dispatcher,
+@@ -284,6 +315,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
+         // we're re-attached to a new control (on a possibly new UI thread).
+         const auto shared = _shared.lock();
+         shared->outputIdle.reset();
++        shared->debouncedConnectionResize.reset();
+         shared->updateScrollBar.reset();
+     }
+ 
+@@ -1234,9 +1266,12 @@ namespace winrt::Microsoft::Terminal::Control::implementation
+             return;
+         }
+ 
+-        if (_connection)
+         {
+-            _connection.Resize(vp.Height(), vp.Width());
++            const auto shared = _shared.lock_shared();
++            if (shared->debouncedConnectionResize)
++            {
++                (*shared->debouncedConnectionResize)();
++            }
+         }
+ 
+         // TermControl will call Search() once the OutputIdle even fires after 100ms.
+@@ -2008,6 +2043,15 @@ namespace winrt::Microsoft::Terminal::Control::implementation
+         _renderer->EnablePainting();
+     }
+ 
++    void ControlCore::FlushConnectionResize()
++    {
++        const auto shared = _shared.lock_shared();
++        if (shared->debouncedConnectionResize)
++        {
++            shared->debouncedConnectionResize->flush();
++        }
++    }
++
+     bool ControlCore::IsVtMouseModeEnabled() const
+     {
+         const auto lock = _terminal->LockForWriting();
+diff --git a/src/cascadia/TerminalControl/ControlCore.h b/src/cascadia/TerminalControl/ControlCore.h
+index d74473001..4b1cb0585 100644
+--- a/src/cascadia/TerminalControl/ControlCore.h
++++ b/src/cascadia/TerminalControl/ControlCore.h
+@@ -141,6 +141,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
+         void ToggleShaderEffects();
+         void AdjustOpacity(const float adjustment);
+         void ResumeRendering();
++        void FlushConnectionResize();
+ 
+         void SetHoveredCell(Core::Point terminalPosition);
+         void ClearHoveredCell();
+@@ -306,6 +307,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
+         {
+             std::unique_ptr<til::throttled_func<>> outputIdle;
+             std::unique_ptr<til::throttled_func<bool>> focusChanged;
++            std::unique_ptr<til::throttled_func<>> debouncedConnectionResize;
+             std::shared_ptr<ThrottledFunc<Control::ScrollPositionChangedArgs>> updateScrollBar;
+         };
+ 
+diff --git a/src/cascadia/TerminalControl/ControlCore.idl b/src/cascadia/TerminalControl/ControlCore.idl
+index 31bc24d59..d3e45d118 100644
+--- a/src/cascadia/TerminalControl/ControlCore.idl
++++ b/src/cascadia/TerminalControl/ControlCore.idl
+@@ -154,6 +154,7 @@ namespace Microsoft.Terminal.Control
+         Microsoft.Terminal.Core.Point CursorPosition { get; };
+         Boolean ForceCursorVisible;
+         void ResumeRendering();
++        void FlushConnectionResize();
+ 
+         SearchResults Search(SearchRequest request);
+         void ClearSearch();
+diff --git a/src/cascadia/TerminalControl/TermControl.cpp b/src/cascadia/TerminalControl/TermControl.cpp
+index a616bec79..730128a0d 100644
+--- a/src/cascadia/TerminalControl/TermControl.cpp
++++ b/src/cascadia/TerminalControl/TermControl.cpp
+@@ -2674,6 +2674,11 @@ namespace winrt::Microsoft::Terminal::Control::implementation
+         }
+     }
+ 
++    void TermControl::FlushConnectionResize()
++    {
++        _core.FlushConnectionResize();
++    }
++
+     void TermControl::Detach()
+     {
+         _revokers = {};
+diff --git a/src/cascadia/TerminalControl/TermControl.h b/src/cascadia/TerminalControl/TermControl.h
+index 767596e95..ca8a0a90f 100644
+--- a/src/cascadia/TerminalControl/TermControl.h
++++ b/src/cascadia/TerminalControl/TermControl.h
+@@ -186,6 +186,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
+         void RefreshQuickFixMenu();
+         void ClearQuickFix();
+ 
++        void FlushConnectionResize();
+         void Detach();
+ 
+         TerminalConnection::ITerminalConnection Connection();
+diff --git a/src/cascadia/TerminalControl/TermControl.idl b/src/cascadia/TerminalControl/TermControl.idl
+index 54ded1a0f..1f2c4ac53 100644
+--- a/src/cascadia/TerminalControl/TermControl.idl
++++ b/src/cascadia/TerminalControl/TermControl.idl
+@@ -166,6 +166,7 @@ namespace Microsoft.Terminal.Control
+         void RefreshQuickFixMenu();
+         void ClearQuickFix();
+ 
++        void FlushConnectionResize();
+         void Detach();
+     }
+ }
+-- 
+2.53.0
+
