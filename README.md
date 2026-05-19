@@ -26,7 +26,7 @@ When the viewport backs up past a `WrapForced` row during resize, it only checks
 
 During rapid resize (drag or keyboard), every size change sends `_connection.Resize` to ConPTY, which triggers SIGWINCH in bash. Bash redraws the prompt at each intermediate size, causing dozens of overlapping redraws that garble the buffer. This primarily affects WSL/bash -- PowerShell handles resize differently and isn't affected.
 
-**Fix:** Replace the immediate `_connection.Resize` with a 1-second debounced call. `UserResize` stays immediate so the terminal buffer always matches the visual. On mouse release after a drag, `FlushConnectionResize()` fires immediately so bash gets one clean redraw at the final size.
+**Fix:** Replace the immediate `_connection.Resize` with a 1-second debounced call. `UserResize` stays immediate so the terminal buffer always matches the visual. During mouse drag, the debounce is completely suppressed via a `SetResizeDragging` flag -- no SIGWINCH fires at all, regardless of how long the mouse is held still. On mouse release, `FlushConnectionResize()` fires immediately so bash gets one clean redraw at the final size. Keyboard resize uses the 1s debounce since there's no mouse release signal.
 
 ### 4. Mouse Drag-to-Resize (`Pane.cpp`)
 
@@ -50,6 +50,7 @@ git checkout 8fe6c21ef
 git am patches/0001-Fix-text-buffer-reflow-attribute-bleeding-and-viewpo.patch
 git am patches/0002-Add-mouse-drag-to-resize-for-pane-dividers-with-flus.patch
 git am patches/0003-Debounce-connection-resize-to-prevent-SIGWINCH-storm.patch
+git am patches/0004-Suppress-debounce-entirely-during-drag-resize.patch
 
 # Build in VS 2022
 # 1. Open OpenConsole.slnx
@@ -93,16 +94,24 @@ The terminal and ConPTY maintain separate text buffers. On resize, ConPTY sends 
 ### Architecture
 
 ```
+Pane (mouse press)
+  -> TermControl.SetResizeDragging(true)    (suppresses debounce)
+
 Pane (mouse drag)
   -> TermControl.SizeChanged
     -> ControlCore._refreshSizeUnderLock
-      -> _terminal->UserResize        (immediate - buffer matches visual)
-      -> debouncedConnectionResize()  (1s debounce - prevents SIGWINCH storm)
+      -> _terminal->UserResize              (immediate - buffer matches visual)
+      -> debounce SKIPPED                   (_isResizeDragging == true)
 
 Pane (mouse release)
+  -> TermControl.SetResizeDragging(false)
   -> TermControl.FlushConnectionResize
-    -> ControlCore.FlushConnectionResize
-      -> debouncedConnectionResize->flush()  (immediate - bash redraws once)
+    -> debouncedConnectionResize->flush()   (immediate - bash redraws once)
+
+Keyboard resize (no drag flag)
+  -> ControlCore._refreshSizeUnderLock
+    -> _terminal->UserResize                (immediate)
+    -> debouncedConnectionResize()          (1s debounce)
 ```
 
 ## License

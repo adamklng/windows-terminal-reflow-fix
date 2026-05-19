@@ -1,0 +1,185 @@
+From 82299426761914469e7036e7db6684f2161757fa Mon Sep 17 00:00:00 2001
+From: Adam M King <aking.wrk@gmail.com>
+Date: Tue, 19 May 2026 06:38:22 -0400
+Subject: [PATCH 5/5] Suppress debounce entirely during drag resize
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Adds SetResizeDragging(bool) through the WinRT IDL chain
+(ControlCore -> TermControl -> Pane). Pane sets the flag true on
+pointer press and false on pointer release.
+
+When _isResizeDragging is true, _refreshSizeUnderLock skips the
+debounced _connection.Resize entirely — no SIGWINCH fires during
+drag regardless of how long the mouse is held still. On release,
+FlushConnectionResize() fires immediately for one clean bash redraw.
+
+Keyboard resize (no drag flag) still uses the 1s debounce.
+---
+ src/cascadia/TerminalApp/Pane.cpp            | 19 +++++++++++++++++++
+ src/cascadia/TerminalControl/ControlCore.cpp |  6 ++++++
+ src/cascadia/TerminalControl/ControlCore.h   |  2 ++
+ src/cascadia/TerminalControl/ControlCore.idl |  1 +
+ src/cascadia/TerminalControl/TermControl.cpp |  5 +++++
+ src/cascadia/TerminalControl/TermControl.h   |  1 +
+ src/cascadia/TerminalControl/TermControl.idl |  1 +
+ 7 files changed, 35 insertions(+)
+
+diff --git a/src/cascadia/TerminalApp/Pane.cpp b/src/cascadia/TerminalApp/Pane.cpp
+index 5a10a2ea7..3c94438ca 100644
+--- a/src/cascadia/TerminalApp/Pane.cpp
++++ b/src/cascadia/TerminalApp/Pane.cpp
+@@ -3129,6 +3129,7 @@ void Pane::_SetupSplitGrip()
+             {
+                 if (const auto& control = _firstChild->GetTerminalControl())
+                 {
++                    control.SetResizeDragging(false);
+                     control.FlushConnectionResize();
+                 }
+             }
+@@ -3136,6 +3137,7 @@ void Pane::_SetupSplitGrip()
+             {
+                 if (const auto& control = _secondChild->GetTerminalControl())
+                 {
++                    control.SetResizeDragging(false);
+                     control.FlushConnectionResize();
+                 }
+             }
+@@ -3243,6 +3245,21 @@ void Pane::_gripPointerPressed(const winrt::Windows::Foundation::IInspectable& /
+     _isDraggingSplitter = true;
+     _dragStartSplitPosition = _desiredSplitPosition;
+ 
++    if (_firstChild)
++    {
++        if (const auto& control = _firstChild->GetTerminalControl())
++        {
++            control.SetResizeDragging(true);
++        }
++    }
++    if (_secondChild)
++    {
++        if (const auto& control = _secondChild->GetTerminalControl())
++        {
++            control.SetResizeDragging(true);
++        }
++    }
++
+     const auto point = e.GetCurrentPoint(_root).Position();
+     _dragStartPointerPosition = _splitState == SplitState::Vertical ? point.X : point.Y;
+ 
+@@ -3293,6 +3310,7 @@ void Pane::_gripPointerReleased(const winrt::Windows::Foundation::IInspectable&
+         {
+             if (const auto& control = _firstChild->GetTerminalControl())
+             {
++                control.SetResizeDragging(false);
+                 control.FlushConnectionResize();
+             }
+         }
+@@ -3300,6 +3318,7 @@ void Pane::_gripPointerReleased(const winrt::Windows::Foundation::IInspectable&
+         {
+             if (const auto& control = _secondChild->GetTerminalControl())
+             {
++                control.SetResizeDragging(false);
+                 control.FlushConnectionResize();
+             }
+         }
+diff --git a/src/cascadia/TerminalControl/ControlCore.cpp b/src/cascadia/TerminalControl/ControlCore.cpp
+index 9a78f8f61..6cbbe2abc 100644
+--- a/src/cascadia/TerminalControl/ControlCore.cpp
++++ b/src/cascadia/TerminalControl/ControlCore.cpp
+@@ -1266,6 +1266,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
+             return;
+         }
+ 
++        if (!_isResizeDragging)
+         {
+             const auto shared = _shared.lock_shared();
+             if (shared->debouncedConnectionResize)
+@@ -2052,6 +2053,11 @@ namespace winrt::Microsoft::Terminal::Control::implementation
+         }
+     }
+ 
++    void ControlCore::SetResizeDragging(bool dragging)
++    {
++        _isResizeDragging = dragging;
++    }
++
+     bool ControlCore::IsVtMouseModeEnabled() const
+     {
+         const auto lock = _terminal->LockForWriting();
+diff --git a/src/cascadia/TerminalControl/ControlCore.h b/src/cascadia/TerminalControl/ControlCore.h
+index 4b1cb0585..57fc0e4fb 100644
+--- a/src/cascadia/TerminalControl/ControlCore.h
++++ b/src/cascadia/TerminalControl/ControlCore.h
+@@ -142,6 +142,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
+         void AdjustOpacity(const float adjustment);
+         void ResumeRendering();
+         void FlushConnectionResize();
++        void SetResizeDragging(bool dragging);
+ 
+         void SetHoveredCell(Core::Point terminalPosition);
+         void ClearHoveredCell();
+@@ -402,6 +403,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
+         float _panelHeight{ 0 };
+         float _compositionScale{ 0 };
+         uint8_t _renderFailures{ 0 };
++        bool _isResizeDragging{ false };
+         bool _forceCursorVisible = false;
+ 
+         // Audio stuff.
+diff --git a/src/cascadia/TerminalControl/ControlCore.idl b/src/cascadia/TerminalControl/ControlCore.idl
+index d3e45d118..7256b65d3 100644
+--- a/src/cascadia/TerminalControl/ControlCore.idl
++++ b/src/cascadia/TerminalControl/ControlCore.idl
+@@ -155,6 +155,7 @@ namespace Microsoft.Terminal.Control
+         Boolean ForceCursorVisible;
+         void ResumeRendering();
+         void FlushConnectionResize();
++        void SetResizeDragging(Boolean dragging);
+ 
+         SearchResults Search(SearchRequest request);
+         void ClearSearch();
+diff --git a/src/cascadia/TerminalControl/TermControl.cpp b/src/cascadia/TerminalControl/TermControl.cpp
+index 730128a0d..96a3618ba 100644
+--- a/src/cascadia/TerminalControl/TermControl.cpp
++++ b/src/cascadia/TerminalControl/TermControl.cpp
+@@ -2679,6 +2679,11 @@ namespace winrt::Microsoft::Terminal::Control::implementation
+         _core.FlushConnectionResize();
+     }
+ 
++    void TermControl::SetResizeDragging(bool dragging)
++    {
++        _core.SetResizeDragging(dragging);
++    }
++
+     void TermControl::Detach()
+     {
+         _revokers = {};
+diff --git a/src/cascadia/TerminalControl/TermControl.h b/src/cascadia/TerminalControl/TermControl.h
+index ca8a0a90f..f28f9ecc3 100644
+--- a/src/cascadia/TerminalControl/TermControl.h
++++ b/src/cascadia/TerminalControl/TermControl.h
+@@ -187,6 +187,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
+         void ClearQuickFix();
+ 
+         void FlushConnectionResize();
++        void SetResizeDragging(bool dragging);
+         void Detach();
+ 
+         TerminalConnection::ITerminalConnection Connection();
+diff --git a/src/cascadia/TerminalControl/TermControl.idl b/src/cascadia/TerminalControl/TermControl.idl
+index 1f2c4ac53..5e64dfbd8 100644
+--- a/src/cascadia/TerminalControl/TermControl.idl
++++ b/src/cascadia/TerminalControl/TermControl.idl
+@@ -167,6 +167,7 @@ namespace Microsoft.Terminal.Control
+         void ClearQuickFix();
+ 
+         void FlushConnectionResize();
++        void SetResizeDragging(Boolean dragging);
+         void Detach();
+     }
+ }
+-- 
+2.53.0
+

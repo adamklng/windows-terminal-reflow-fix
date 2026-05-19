@@ -70,6 +70,7 @@ git am patches/*.patch
 | `0001-Fix-text-buffer-reflow-*` | Attribute bleeding in Reflow() + viewport anchor while-loop + test |
 | `0002-Add-mouse-drag-to-resize-*` | Pane divider drag grip + FlushConnectionResize on mouse release |
 | `0003-Debounce-connection-resize-*` | 1s debounced _connection.Resize + FlushConnectionResize WinRT chain |
+| `0004-Suppress-debounce-entirely-*` | SetResizeDragging flag to fully suppress debounce during mouse drag |
 
 ## Architecture (Relevant to This Patch)
 

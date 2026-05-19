@@ -1,7 +1,7 @@
 From 1e3f00d66cad604a2d495c434242457419c25d43 Mon Sep 17 00:00:00 2001
 From: Adam M King <aking.wrk@gmail.com>
 Date: Tue, 19 May 2026 06:04:22 -0400
-Subject: [PATCH 3/3] Debounce connection resize to prevent SIGWINCH storm
+Subject: [PATCH 3/5] Debounce connection resize to prevent SIGWINCH storm
  during resize
 
 During rapid resize (drag or keyboard), each size change triggers
